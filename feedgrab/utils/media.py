@@ -85,11 +85,14 @@ def download_media(
             downloaded += 1
             continue
 
-        # Optimize URL for best quality
+        # Optimize URL for best quality; fall back to original URL if upgraded URL fails
         dl_url = _optimize_url(url, platform)
         headers = _download_headers(platform)
 
         ok = _download_file(dl_url, dest, headers)
+        if not ok and dl_url != url:
+            logger.debug(f"[media] 高清链接失败，回退原始 URL：{url}")
+            ok = _download_file(url, dest, headers)
         if ok:
             rel = f"attachments/{item_id}/{filename}"
             url_map[url] = rel
@@ -304,16 +307,23 @@ def _apply_filename_pattern(
 def _optimize_url(url: str, platform: str) -> str:
     """Optimize URL for highest quality download.
 
-    Twitter: append name=orig for original resolution + strip avatar size suffix.
+    Twitter: append name=orig (or replace :small/:large with :orig) + strip avatar size suffix.
     XHS: strip CDN resize suffix.
     WeChat: upgrade http to https.
+    Cross-platform design/photo CDNs (borrowed from RHClipper site-adapters):
+      Pinterest, Behance, Dribbble, Huaban, Zcool, ArtStation, Unsplash, Pexels.
     """
     if platform == "twitter" and "pbs.twimg.com/media/" in url:
         parsed = urlparse(url)
+        if re.search(r":(?:thumb|small|medium|large|orig)$", parsed.path, re.IGNORECASE):
+            new_path = re.sub(
+                r":(?:thumb|small|medium|large|orig)$", ":orig", parsed.path, flags=re.IGNORECASE
+            )
+            return urlunparse(parsed._replace(path=new_path, fragment=""))
         qs = parse_qs(parsed.query)
         qs["name"] = ["orig"]
         new_query = urlencode(qs, doseq=True)
-        return urlunparse(parsed._replace(query=new_query))
+        return urlunparse(parsed._replace(query=new_query, fragment=""))
 
     if platform == "twitter" and "pbs.twimg.com/profile_images/" in url:
         # 头像原图：去掉 _normal / _bigger / _mini / _400x400 尺寸前缀
@@ -332,6 +342,84 @@ def _optimize_url(url: str, platform: str) -> str:
         if url.startswith("http://"):
             url = "https://" + url[7:]
         return url
+
+    # Cross-platform CDN high-res upgrades (safe fallback to original URL on download error)
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.scheme not in ("http", "https"):
+        return url
+
+    # Pinterest: /236x/, /564x/, /736x/ → /originals/ (skip avatars)
+    if host.endswith(".pinimg.com") or host == "pinimg.com":
+        if not re.search(r"/(?:\d+x\d+_RS|avatars?)/", parsed.path, re.IGNORECASE):
+            new_path = re.sub(r"^/(?:\d+x\d+|\d+x|originals)/", "/originals/", parsed.path, flags=re.IGNORECASE)
+            if new_path != parsed.path:
+                return urlunparse(parsed._replace(path=new_path, fragment=""))
+
+    # Behance: /project_modules/{tier}/ → max_3840[_webp]
+    if host in ("mir-s3-cdn-cf.behance.net", "mir-cdn.behance.net", "a5.behance.net"):
+        m = re.match(r"^/project_modules/([^/]+)/(.+)$", parsed.path, re.IGNORECASE)
+        if m:
+            tier = m.group(1).lower()
+            if tier not in ("source", "max_3840", "max_3840_webp"):
+                hq = "max_3840_webp" if tier.endswith("_webp") else "max_3840"
+                return urlunparse(parsed._replace(path=f"/project_modules/{hq}/{m.group(2)}", fragment=""))
+
+    # Dribbble: strip resize/compress query params
+    if host == "cdn.dribbble.com" and re.match(
+        r"^/(?:userupload/\d+/file/|users/\d+/screenshots/\d+/)", parsed.path, re.IGNORECASE
+    ):
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        for p in ("compress", "crop", "format", "fm", "horizontal", "quality", "resize", "vertical"):
+            qs.pop(p, None)
+        return urlunparse(parsed._replace(query=urlencode(qs, doseq=True), fragment=""))
+
+    # Huaban: strip _fw* suffix and Qiniu/OSS transform params
+    if host in ("hbimg.huaban.com", "gd-hbimg.huaban.com", "gd-hbimg-edge.huaban.com", "hbimg.huabanimg.com"):
+        if not re.search(r"(?:^|/)(?:avatars?|users?)(?:/|$)", parsed.path, re.IGNORECASE):
+            new_path = re.sub(r"_fw\d+(?:webp)?(?=/|$)", "", parsed.path, flags=re.IGNORECASE)
+            new_path = re.sub(r"/format/[^/]+/?$", "", new_path, flags=re.IGNORECASE)
+            if re.match(r"^(?:imageView2?|imageMogr2)(?:/|%2F)", parsed.query, re.IGNORECASE):
+                new_query = ""
+            else:
+                qs = parse_qs(parsed.query, keep_blank_values=True)
+                for p in ("format", "height", "imageMogr2", "imageView", "imageView2", "quality", "resize", "width", "x-oss-process"):
+                    qs.pop(p, None)
+                new_query = urlencode(qs, doseq=True)
+            return urlunparse(parsed._replace(path=new_path, query=new_query, fragment=""))
+
+    # Zcool: strip OSS/Qiniu transform query params
+    if host == "img.zcool.cn" and re.match(r"^/(?:community|sucaiori)/", parsed.path, re.IGNORECASE):
+        if re.match(r"^(?:imageView2?|imageMogr2)(?:/|%2F)", parsed.query, re.IGNORECASE):
+            return urlunparse(parsed._replace(query="", fragment=""))
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        for p in ("imageMogr2", "imageView2", "x-oss-process"):
+            qs.pop(p, None)
+        return urlunparse(parsed._replace(query=urlencode(qs, doseq=True), fragment=""))
+
+    # ArtStation: upgrade smaller_square/small/medium/large → 4k
+    if host in ("cdna.artstation.com", "cdnb.artstation.com"):
+        m = re.match(
+            r"^(/p/assets/images/images/\d{3}/\d{3}/\d{3}/(?:\d{6,}/)?)(smaller_square|small_square|small|medium|large)(/.+)$",
+            parsed.path,
+            re.IGNORECASE,
+        )
+        if m:
+            return urlunparse(parsed._replace(path=f"{m.group(1)}4k{m.group(3)}", fragment=""))
+
+    # Unsplash: strip resize params for full-resolution photo
+    if host == "images.unsplash.com" and re.match(r"^/photo-[^/]+$", parsed.path, re.IGNORECASE):
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        for p in ("w", "h", "fit", "crop", "q", "auto", "dpr", "fm", "ixid", "ixlib"):
+            qs.pop(p, None)
+        return urlunparse(parsed._replace(query=urlencode(qs, doseq=True), fragment=""))
+
+    # Pexels: strip resize params
+    if host == "images.pexels.com" and re.match(r"^/photos/\d+/[^/]+\.(?:jpe?g|png|webp)$", parsed.path, re.IGNORECASE):
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        for p in ("auto", "cs", "dpr", "h", "w", "fit"):
+            qs.pop(p, None)
+        return urlunparse(parsed._replace(query=urlencode(qs, doseq=True), fragment=""))
 
     return url
 

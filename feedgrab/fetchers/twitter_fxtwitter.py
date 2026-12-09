@@ -65,18 +65,21 @@ def _parse_tweet_url(url: str) -> tuple:
     return None, None
 
 
-def _render_article_body(article: dict) -> str:
+def _render_article_body(article: dict) -> tuple[str, list[str], list[str]]:
     """Render FxTwitter article content blocks to Markdown.
 
-    FxTwitter returns Draft.js-compatible blocks in article.content.blocks.
-    This reuses the same rendering logic as our GraphQL content_state renderer.
+    FxTwitter returns Draft.js-compatible blocks in article.content.blocks,
+    with entityMap entries (MEDIA, MARKDOWN, TWEET, LINK) and article.media_entities.
+
+    Returns:
+        (markdown_body, inline_image_urls, inline_video_urls)
     """
     content = article.get("content", {})
     blocks = content.get("blocks", [])
     if not blocks:
-        return ""
+        return "", [], []
 
-    # Build entityMap lookup (FxTwitter may include it in content)
+    # Build entityMap lookup (FxTwitter may include it as list or dict)
     raw_em = content.get("entityMap", {})
     if isinstance(raw_em, list):
         entity_map = {str(item["key"]): item["value"] for item in raw_em if "key" in item}
@@ -85,25 +88,79 @@ def _render_article_body(article: dict) -> str:
     else:
         entity_map = {}
 
+    # Build mediaId / media_key → (img_url, video_url) lookup from media_entities
+    media_lookup: dict[str, tuple[str, str]] = {}
+    for me in article.get("media_entities") or []:
+        mi = me.get("media_info") or {}
+        img_url = mi.get("original_img_url", "") or mi.get("preview_image", {}).get("original_img_url", "")
+        vid_url = ""
+        variants = mi.get("variants") or []
+        if variants:
+            candidates = [v for v in variants if v.get("url") and v.get("bit_rate") is not None]
+            if not candidates:
+                candidates = [v for v in variants if v.get("url") and (v.get("content_type") or "").startswith("video/")]
+            if candidates:
+                best = max(candidates, key=lambda v: v.get("bit_rate", 0) or 0)
+                vid_url = best.get("url", "")
+        if img_url or vid_url:
+            for key_field in ("media_id", "media_key"):
+                k = str(me.get(key_field) or "").strip()
+                if k:
+                    media_lookup[k] = (img_url, vid_url)
+
+    def _resolve_media(mid: str) -> tuple[str, str]:
+        if not mid:
+            return "", ""
+        if mid in media_lookup:
+            return media_lookup[mid]
+        for k, val in media_lookup.items():
+            if k.endswith(f"_{mid}") or k.endswith(mid):
+                return val
+        return "", ""
+
     parts = []
+    inline_images: list[str] = []
+    inline_videos: list[str] = []
+
     for block in blocks:
         btype = block.get("type", "unstyled")
         text = block.get("text", "")
         entity_ranges = block.get("entityRanges", [])
 
         if btype == "atomic":
-            # Image or embed — check entityRanges
+            # Inline media, markdown/code blocks, embedded tweets, or links
             if entity_ranges and entity_map:
                 for er in entity_ranges:
                     ent_key = str(er.get("key", ""))
                     ent = entity_map.get(ent_key, {})
                     ent_type = ent.get("type", "")
-                    if ent_type == "LINK":
-                        url = ent.get("data", {}).get("url", "")
-                        if url and text:
-                            parts.append(f"[{text}]({url})")
-            elif text:
-                parts.append(text)
+                    ent_data = ent.get("data", {}) or {}
+                    if ent_type == "MEDIA":
+                        caption = str(ent_data.get("caption") or "").strip()
+                        alt = caption.replace("\n", " ").replace("[", "(").replace("]", ")") or "image"
+                        for mi in ent_data.get("mediaItems", []):
+                            mid = str(mi.get("mediaId", "")).strip()
+                            img_url, vid_url = _resolve_media(mid)
+                            if img_url:
+                                parts.append(f"![{alt}]({img_url})")
+                                inline_images.append(img_url)
+                            if vid_url:
+                                parts.append(f"[▶ video]({vid_url})")
+                                inline_videos.append(vid_url)
+                    elif ent_type == "MARKDOWN":
+                        md = str(ent_data.get("markdown") or "").strip()
+                        if md:
+                            parts.append(md)
+                    elif ent_type == "TWEET":
+                        tid = str(ent_data.get("tweetId") or "").strip()
+                        if tid:
+                            parts.append(f"https://x.com/i/status/{tid}")
+                    elif ent_type == "LINK":
+                        url = ent_data.get("url", "")
+                        if url and text.strip():
+                            parts.append(f"[{text.strip()}]({url})")
+            elif text.strip():
+                parts.append(text.strip())
             continue
 
         if not text:
@@ -129,7 +186,7 @@ def _render_article_body(article: dict) -> str:
             # unstyled = normal paragraph
             parts.append(text)
 
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), inline_images, inline_videos
 
 
 def _apply_fxtwitter_inline(text: str, entity_ranges: list, entity_map: dict, block: dict) -> str:
@@ -302,6 +359,8 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
     article = tweet.get("article")
     article_data = {}
     article_body = ""
+    article_images: list[str] = []
+    article_videos: list[str] = []
     if article:
         cover_media = article.get("cover_media", {})
         cover_info = cover_media.get("media_info", {})
@@ -314,8 +373,8 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
             "has_content": bool(article.get("content", {}).get("blocks")),
         }
 
-        # Render article body from blocks
-        article_body = _render_article_body(article)
+        # Render article body from blocks (including inline MEDIA, MARKDOWN, TWEET)
+        article_body, article_images, article_videos = _render_article_body(article)
         if article_body and len(article_body) > 200:
             article_data["body"] = article_body
 
@@ -323,6 +382,15 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
     cover_image = article_data.get("cover_image", "")
     if not cover_image and images:
         cover_image = images[0]
+
+    # Collect all media URLs for download_media (keep tweet_data images separate so
+    # article inline images aren't duplicated at the bottom of the Markdown body)
+    all_images = list(dict.fromkeys(
+        u for u in ([cover_image] + images + article_images) if u
+    ))
+    all_videos = list(dict.fromkeys(
+        u for u in (videos + article_videos) if u
+    ))
 
     # Use article title if available
     display_title = ""
@@ -362,8 +430,8 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
         "bookmarks": tweet.get("bookmarks", 0),
         "views": str(views) if views else "0",
         "created_at": tweet.get("created_at", ""),
-        "images": images,
-        "videos": videos,
+        "images": all_images,
+        "videos": all_videos,
         "hashtags": hashtags,
         "cover_image": cover_image,
         # FxTwitter provides these but not blue_verified/listed_count
