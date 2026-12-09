@@ -243,9 +243,16 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
             if "?name=" in img_url:
                 img_url = img_url.split("?name=")[0]
             images.append(img_url)
-        elif mtype in ("video", "animated_gif"):
-            # Get best quality video variant
-            videos.append(item.get("url", ""))
+        elif mtype in ("video", "animated_gif", "gif"):
+            # Get best quality video variant (FxTwitter uses type="gif" for Twitter GIFs)
+            vid_url = item.get("url", "")
+            if not vid_url:
+                variants = item.get("variants") or item.get("formats") or []
+                mp4s = [v for v in variants if v.get("url")]
+                if mp4s:
+                    vid_url = max(mp4s, key=lambda v: v.get("bitrate", 0) or 0).get("url", "")
+            if vid_url:
+                videos.append(vid_url)
             # Also add thumbnail as image
             thumb = item.get("thumbnail_url", "")
             if thumb:
@@ -266,10 +273,19 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
     if qt:
         qt_author = qt.get("author", {})
         qt_images = []
+        qt_videos = []
         qt_media = qt.get("media", {})
         for item in qt_media.get("all", []):
-            if item.get("type") == "photo":
+            qmtype = item.get("type", "")
+            if qmtype == "photo":
                 qt_images.append(item.get("url", "").split("?name=")[0])
+            elif qmtype in ("video", "animated_gif", "gif"):
+                q_vid_url = item.get("url", "")
+                if q_vid_url:
+                    qt_videos.append(q_vid_url)
+                q_thumb = item.get("thumbnail_url", "")
+                if q_thumb:
+                    qt_images.append(q_thumb)
 
         quoted_tweet = {
             "text": qt.get("text", ""),
@@ -277,7 +293,7 @@ def fetch_via_fxtwitter(url: str, tweet_id: str) -> Dict[str, Any]:
             "author_name": qt_author.get("name", ""),
             "url": qt.get("url", ""),
             "images": qt_images,
-            "videos": [],
+            "videos": qt_videos,
             "likes": qt.get("likes", 0),
             "retweets": qt.get("retweets", 0),
         }

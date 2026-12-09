@@ -468,3 +468,100 @@ def test_parse_moderated_timeline_extracts_tweets_in_sorted_order():
 def test_parse_moderated_timeline_empty_response():
     assert parse_moderated_timeline_entries({}) == ([], {})
     assert parse_moderated_timeline_entries({"data": {}}) == ([], {})
+
+
+# ---------------------------------------------------------------------------
+# GIF extraction regressions (GraphQL bitrate=0 + FxTwitter type="gif")
+# ---------------------------------------------------------------------------
+
+def test_graphql_animated_gif_with_zero_bitrate_is_extracted():
+    entry = _wrap_entry({
+        "__typename": "Tweet",
+        "rest_id": "2130277034995937370",
+        "legacy": {
+            "id_str": "2130277034995937370",
+            "full_text": "GIF test https://t.co/GmrDvlOJeQ",
+            "user_id_str": "u1",
+            "created_at": "Tue Dec 08 12:00:00 +0000 2026",
+            "favorite_count": 10, "retweet_count": 2,
+            "reply_count": 1, "bookmark_count": 5,
+            "entities": {"media": [{"url": "https://t.co/GmrDvlOJeQ"}]},
+            "extended_entities": {
+                "media": [
+                    {
+                        "type": "animated_gif",
+                        "media_url_https": "https://pbs.twimg.com/tweet_video_thumb/HZBDmbYa8AAU1N6.jpg",
+                        "video_info": {
+                            "variants": [
+                                {
+                                    "bitrate": 0,
+                                    "content_type": "video/mp4",
+                                    "url": "https://video.twimg.com/tweet_video/HZBDmbYa8AAU1N6.mp4",
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+        },
+        "core": {
+            "user_results": {"result": {
+                "rest_id": "u1",
+                "legacy": {"screen_name": "sandmrk", "name": "AI art gallery"},
+            }},
+        },
+        "views": {"count": "100"},
+    })
+    td = extract_tweet_data(entry)
+    assert td is not None
+    assert td["videos"] == ["https://video.twimg.com/tweet_video/HZBDmbYa8AAU1N6.mp4"]
+    assert td["images"] == ["https://pbs.twimg.com/tweet_video_thumb/HZBDmbYa8AAU1N6.jpg"]
+
+
+def test_fxtwitter_gif_type_is_extracted(monkeypatch):
+    import feedgrab.fetchers.twitter_fxtwitter as fx
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "code": 200,
+                "tweet": {
+                    "id": "2130277034995937370",
+                    "text": "GIF test",
+                    "author": {"screen_name": "sandmrk", "name": "AI art gallery"},
+                    "media": {
+                        "all": [
+                            {
+                                "type": "gif",
+                                "url": "https://video.twimg.com/tweet_video/HZBDmbYa8AAU1N6.mp4",
+                                "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/HZBDmbYa8AAU1N6.jpg",
+                            }
+                        ]
+                    },
+                    "quote": {
+                        "text": "Quoted GIF",
+                        "author": {"screen_name": "other", "name": "Other"},
+                        "url": "https://x.com/other/status/1",
+                        "media": {
+                            "all": [
+                                {
+                                    "type": "gif",
+                                    "url": "https://video.twimg.com/tweet_video/QUOTED.mp4",
+                                    "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/QUOTED.jpg",
+                                }
+                            ]
+                        },
+                    },
+                },
+            }
+
+    monkeypatch.setattr(fx.http_client, "get", lambda *_a, **_kw: FakeResp())
+
+    res = fx.fetch_via_fxtwitter("https://x.com/sandmrk/status/2130277034995937370", "2130277034995937370")
+    assert res["videos"] == ["https://video.twimg.com/tweet_video/HZBDmbYa8AAU1N6.mp4"]
+    assert res["images"] == ["https://pbs.twimg.com/tweet_video_thumb/HZBDmbYa8AAU1N6.jpg"]
+    qt = res["thread_tweets"][0]["quoted_tweet"]
+    assert qt["videos"] == ["https://video.twimg.com/tweet_video/QUOTED.mp4"]
+    assert qt["images"] == ["https://pbs.twimg.com/tweet_video_thumb/QUOTED.jpg"]

@@ -2071,14 +2071,22 @@ def extract_tweet_data(entry: dict) -> Optional[Dict[str, Any]]:
             images.append(media.get("media_url_https", ""))
         elif media_type in ("video", "animated_gif"):
             # P0-4: don't filter by content_type — HLS m3u8 has no bitrate so
-            # it gets excluded naturally; mp4/webm both have bitrate
+            # it gets excluded naturally; mp4/webm both have bitrate.
+            # NOTE: animated_gif variants have bitrate=0 (falsy!), so check `is not None`.
             variants = media.get("video_info", {}).get("variants", [])
-            bitrate_variants = [v for v in variants if v.get("bitrate")]
+            bitrate_variants = [v for v in variants if v.get("bitrate") is not None]
+            if not bitrate_variants:
+                bitrate_variants = [
+                    v for v in variants
+                    if (v.get("content_type") or "").startswith("video/")
+                ]
             if bitrate_variants:
-                best = max(bitrate_variants, key=lambda v: v.get("bitrate", 0))
-                videos.append(best.get("url", ""))
+                best = max(bitrate_variants, key=lambda v: v.get("bitrate", 0) or 0)
+                if best.get("url"):
+                    videos.append(best.get("url", ""))
             # Also keep poster image
-            images.append(media.get("media_url_https", ""))
+            if media.get("media_url_https"):
+                images.append(media.get("media_url_https", ""))
 
     # Extract quoted tweet (full data: long text, media, metrics, t.co expansion)
     quoted_tweet = None
@@ -2139,11 +2147,18 @@ def extract_tweet_data(entry: dict) -> Optional[Dict[str, Any]]:
                 q_images.append(q_media.get("media_url_https", ""))
             elif q_mtype in ("video", "animated_gif"):
                 q_variants = q_media.get("video_info", {}).get("variants", [])
-                q_bitrate_variants = [v for v in q_variants if v.get("bitrate")]
+                q_bitrate_variants = [v for v in q_variants if v.get("bitrate") is not None]
+                if not q_bitrate_variants:
+                    q_bitrate_variants = [
+                        v for v in q_variants
+                        if (v.get("content_type") or "").startswith("video/")
+                    ]
                 if q_bitrate_variants:
-                    q_best = max(q_bitrate_variants, key=lambda v: v.get("bitrate", 0))
-                    q_videos.append(q_best.get("url", ""))
-                q_images.append(q_media.get("media_url_https", ""))
+                    q_best = max(q_bitrate_variants, key=lambda v: v.get("bitrate", 0) or 0)
+                    if q_best.get("url"):
+                        q_videos.append(q_best.get("url", ""))
+                if q_media.get("media_url_https"):
+                    q_images.append(q_media.get("media_url_https", ""))
 
         # Remove trailing media t.co URL from text
         for q_media in q_legacy.get("entities", {}).get("media", []):
