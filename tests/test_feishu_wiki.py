@@ -170,3 +170,62 @@ def test_blocks_to_markdown_uses_snapshot_row_and_column_ids_for_feishu_tables()
         "| --- | --- | --- |\n"
         "| 值A | 值B | 值C |"
     )
+
+
+def test_fetch_feishu_tries_playwright_without_session_for_public_docs(monkeypatch, tmp_path):
+    import asyncio
+    from feedgrab.fetchers import feishu
+
+    monkeypatch.setattr(feishu, "_is_api_available", lambda: False)
+    monkeypatch.setattr(feishu, "get_session_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("feedgrab.config.feishu_cdp_enabled", lambda: False)
+
+    called = {}
+
+    async def fake_playwright(url: str):
+        called["playwright_url"] = url
+        return {"title": "Public Doc", "content": "full content", "url": url}
+
+    async def fail_export(*args, **kwargs):
+        raise AssertionError("export API should not run without session")
+
+    monkeypatch.setattr(feishu, "_fetch_via_playwright", fake_playwright)
+    monkeypatch.setattr(feishu, "_fetch_via_export_api", fail_export)
+
+    result = asyncio.run(
+        feishu.fetch_feishu("https://example.feishu.cn/wiki/BL57waNEFibw5HkmlAacfwH2n6g")
+    )
+
+    assert called["playwright_url"] == "https://example.feishu.cn/wiki/BL57waNEFibw5HkmlAacfwH2n6g"
+    assert result["content"] == "full content"
+
+
+def test_fetch_feishu_falls_back_to_jina_when_anonymous_playwright_fails(monkeypatch, tmp_path):
+    import asyncio
+    from feedgrab.fetchers import feishu
+    from feedgrab.fetchers import jina
+
+    monkeypatch.setattr(feishu, "_is_api_available", lambda: False)
+    monkeypatch.setattr(feishu, "get_session_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("feedgrab.config.feishu_cdp_enabled", lambda: False)
+
+    async def fail_playwright(url: str):
+        raise RuntimeError("Playwright unavailable")
+
+    async def fail_export(*args, **kwargs):
+        raise AssertionError("export API should not run without session")
+
+    monkeypatch.setattr(feishu, "_fetch_via_playwright", fail_playwright)
+    monkeypatch.setattr(feishu, "_fetch_via_export_api", fail_export)
+    monkeypatch.setattr(
+        jina,
+        "fetch_via_jina",
+        lambda url: {"title": "Jina Doc", "content": "x" * 100, "author": ""},
+    )
+
+    result = asyncio.run(
+        feishu.fetch_feishu("https://example.feishu.cn/wiki/BL57waNEFibw5HkmlAacfwH2n6g")
+    )
+
+    assert result["title"] == "Jina Doc"
+    assert result["content"] == "x" * 100

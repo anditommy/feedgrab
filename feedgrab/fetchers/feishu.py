@@ -1743,12 +1743,6 @@ async def _fetch_via_playwright(url: str) -> Dict[str, Any]:
     )
 
     session_path = get_session_path("feishu")
-    from feedgrab.config import feishu_cdp_enabled
-    if not Path(session_path).exists() and not feishu_cdp_enabled():
-        raise RuntimeError(
-            "未找到飞书登录态。请运行：feedgrab login feishu"
-        )
-
     data = await evaluate_feishu_doc(url, session_path)
     if not data or data.get("error"):
         err = data.get("error", "未知错误") if data else "没有返回数据"
@@ -2254,25 +2248,29 @@ async def fetch_feishu(url: str) -> Dict[str, Any]:
         except Exception as e:
             logger.warning(f"[Feishu] Tier 0 failed ({e}), falling back")
 
-    # -- Tier 1/2: Playwright (CDP direct → launch fallback) ---------------
+    # -- Tier 1/2: Playwright (CDP direct → launch fallback, works for public docs too)
     from feedgrab.config import feishu_cdp_enabled
     session_path = str(Path(get_session_dir()) / "feishu.json")
     has_session = Path(session_path).exists()
-    if has_session or feishu_cdp_enabled():
-        try:
-            tier_label = "Tier 1: CDP direct" if feishu_cdp_enabled() else "Tier 2: Playwright"
-            logger.info(f"[Feishu] {tier_label} + PageMain")
-            return await _fetch_via_playwright(url)
-        except Exception as e:
-            logger.warning(f"[Feishu] Playwright failed ({e}), trying export API")
+    try:
+        if feishu_cdp_enabled():
+            tier_label = "Tier 1: CDP direct"
+        elif has_session:
+            tier_label = "Tier 2: Playwright"
+        else:
+            tier_label = "Tier 2: Playwright (anonymous)"
+        logger.info(f"[Feishu] {tier_label} + PageMain")
+        return await _fetch_via_playwright(url)
+    except Exception as e:
+        logger.warning(f"[Feishu] Playwright failed ({e}), trying fallback")
 
-        # -- Tier 3: Internal export API (docx → Markdown) -----------------
-        if has_session:
-            try:
-                logger.info("[Feishu] Tier 3: Internal export API (docx)")
-                return await _fetch_via_export_api(url, session_path)
-            except Exception as e:
-                logger.warning(f"[Feishu] Tier 3 failed ({e}), falling back")
+    # -- Tier 3: Internal export API (docx → Markdown) -----------------
+    if has_session:
+        try:
+            logger.info("[Feishu] Tier 3: Internal export API (docx)")
+            return await _fetch_via_export_api(url, session_path)
+        except Exception as e:
+            logger.warning(f"[Feishu] Tier 3 failed ({e}), falling back")
 
     # -- Tier 4: Jina Reader -----------------------------------------------
     try:

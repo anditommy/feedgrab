@@ -2,6 +2,29 @@
 
 开发日志 — 记录每次升级迭代的确定方案、实施细节和状态追踪，作为项目演进的记忆文件。
 
+## 2026-12-14 · v0.26.3 · 公开飞书文档支持无登录态 Playwright PageMain 全文提取
+
+### 背景
+
+用户反馈抓取公开的飞书 Wiki 长文档（如 `https://wcn8cliso7ii.feishu.cn/wiki/BL57waNEFibw5HkmlAacfwH2n6g`）时，仅保存了开头一小段内容。
+
+### 根因
+
+当本地没有 `sessions/feishu.json`、未启用 `FEISHU_CDP_ENABLED` 且未配置 Open API 时，`fetch_feishu()` 与 `_fetch_via_playwright()` 会直接跳过 Playwright 引擎并回退到 Tier 4 Jina Reader。由于飞书前端采用虚拟滚动，Jina 仅能渲染首屏 DOM（实测约 4.6 KB），导致后半部分内容丢失。
+
+### 改动
+
+- **移除前置登录态拦截**（`feedgrab/fetchers/feishu.py`）：`fetch_feishu()` 与 `_fetch_via_playwright()` 不再要求必须存在 `feishu.json` 或启用 CDP 才执行 Tier 2 Playwright，而是优先尝试通过 `window.PageMain.blockManager` 提取完整内存块树；Tier 3 Export API 仍保持仅在有 `feishu.json` 时启用，私有文档或未安装 Playwright 时继续回退到 Tier 4 Jina Reader。
+- **支持匿名无头启动**（`feedgrab/fetchers/browser.py`）：`evaluate_feishu_doc()` 在不存在 `session_path` 时不再传递无效的 `storage_state`，并以 `headless=True` 启动默认 Chromium；存在本地登录态时保持原有 `headless=False, channel="chrome"` 行为不变。
+- **单元测试**（`tests/test_feishu_wiki.py`）：补充无登录态优先走 Playwright 以及匿名 Playwright 失败后回退 Jina 的测试用例。
+
+### 验证
+
+- 目标飞书长文档端到端抓取完整提取 186 KB Markdown（覆盖全部 100 条内容）。
+- `python -m pytest tests/test_feishu_wiki.py -v` 7/7 通过。
+
+---
+
 ## 2026-08-31 · v0.26.2 · 线程抓取不再把「别人的回复」替换成根推内容
 
 > 从 `feedgrab-desktop` cherry-pick 回 main（源提交 `fa40579b`）。

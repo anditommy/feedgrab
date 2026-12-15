@@ -1410,12 +1410,16 @@ async def evaluate_feishu_doc(url: str, session_path: str) -> dict:
     pw = await _pw_factory().start()
     browser = None
     try:
-        browser = await pw.chromium.launch(
-            headless=False,
-            channel="chrome",
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        ctx_opts = get_stealth_context_options(storage_state=session_path)
+        has_session = bool(session_path and Path(session_path).exists())
+        launch_opts: dict = {
+            "headless": not has_session,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if has_session:
+            launch_opts["channel"] = "chrome"
+        browser = await pw.chromium.launch(**launch_opts)
+        ctx_kwargs = {"storage_state": session_path} if has_session else {}
+        ctx_opts = get_stealth_context_options(**ctx_kwargs)
         context = await browser.new_context(**ctx_opts)
         # NOTE: skip resource blocking for Feishu — its internal APIs and
         # scripts are essential for window.PageMain to initialise.
