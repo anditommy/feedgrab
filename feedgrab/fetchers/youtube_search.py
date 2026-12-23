@@ -386,7 +386,13 @@ def download_video(
     logger.info(f"[YouTube] Downloading: {url} ({'audio' if audio_only else quality})")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if result.returncode == 0:
             # Extract output filename from yt-dlp output
             for line in result.stdout.splitlines():
@@ -444,7 +450,13 @@ def download_subtitles(
         logger.info(f"[YouTube] Downloading subtitles ({try_lang}): {url}")
 
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             # Check if SRT file was created
             for ext in [f".{try_lang}.srt", f".{try_lang}.vtt"]:
                 import glob

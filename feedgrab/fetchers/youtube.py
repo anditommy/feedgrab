@@ -21,6 +21,10 @@ from loguru import logger
 from typing import Dict, Any, List, Optional, Tuple
 
 
+_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_YTDLP_FALLBACK_CLIENT_ARGS = ["--extractor-args", "youtube:player_client=tv,web_embedded,mweb"]
+
+
 def _js_runtime_args() -> list:
     """Detect available JS runtime for yt-dlp (needed for YouTube extraction).
 
@@ -442,6 +446,56 @@ def _format_transcript_markdown(
     return "\n\n".join(parts)
 
 
+def _fetch_ytdlp_metadata(url: str) -> Dict[str, Any]:
+    """Fetch video metadata via yt-dlp --dump-json when InnerTube/API fail."""
+    import json
+
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--dump-json",
+        "--no-download",
+        *_js_runtime_args(),
+        *_YTDLP_FALLBACK_CLIENT_ARGS,
+        url,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            creationflags=_SUBPROCESS_FLAGS,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return {}
+
+    if proc.returncode != 0:
+        return {}
+
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                info = json.loads(line)
+            except Exception:
+                return {}
+            has_subs = bool(info.get("subtitles") or info.get("automatic_captions"))
+            return {
+                "title": info.get("title") or "",
+                "author": info.get("uploader") or info.get("channel") or "",
+                "description": info.get("description") or "",
+                "length_seconds": int(info.get("duration") or 0),
+                "view_count": int(info.get("view_count") or 0),
+                "like_count": int(info.get("like_count") or 0),
+                "thumbnail": info.get("thumbnail") or "",
+                "has_caption": has_subs,
+            }
+    return {}
+
+
 def _get_subtitles_via_ytdlp(url: str, lang: str = "en") -> List[Dict]:
     """Download auto-generated subtitles using yt-dlp.
 
@@ -450,32 +504,49 @@ def _get_subtitles_via_ytdlp(url: str, lang: str = "en") -> List[Dict]:
     with tempfile.TemporaryDirectory() as tmpdir:
         output_path = os.path.join(tmpdir, "sub")
 
-        cmd = [
+        base_cmd = [
             "yt-dlp",
             *_js_runtime_args(),
-            *_cookies_args(),
             "--write-auto-sub",
             "--write-sub",
             "--sub-lang", lang,
             "--sub-format", "srt",
             "--skip-download",
+            "--no-playlist",
             "-o", output_path,
             url,
         ]
+        cookie_args = _cookies_args()
+        attempts = []
+        if cookie_args:
+            attempts.append(base_cmd[:1] + cookie_args + base_cmd[1:])
+        attempts.append(base_cmd[:1] + _YTDLP_FALLBACK_CLIENT_ARGS + base_cmd[1:])
 
-        try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        except FileNotFoundError:
-            logger.warning("未找到 yt-dlp。请安装：pip install yt-dlp")
-            return []
-        except subprocess.TimeoutExpired:
-            logger.warning("yt-dlp 字幕下载超时")
-            return []
+        for cmd in attempts:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=60,
+                    creationflags=_SUBPROCESS_FLAGS,
+                )
+            except FileNotFoundError:
+                logger.warning("未找到 yt-dlp。请安装：pip install yt-dlp")
+                return []
+            except subprocess.TimeoutExpired:
+                logger.warning("yt-dlp 字幕下载超时")
+                return []
 
-        for ext in [f".{lang}.srt", f".{lang}.vtt"]:
-            sub_file = output_path + ext
-            if os.path.exists(sub_file):
-                return _parse_srt_to_snippets(sub_file)
+            for ext in [f".{lang}.srt", f".{lang}.vtt"]:
+                sub_file = output_path + ext
+                if os.path.exists(sub_file):
+                    return _parse_srt_to_snippets(sub_file)
+
+            if proc.returncode == 0:
+                break
 
     return []
 
@@ -591,6 +662,7 @@ def _whisper_chunked(
             ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
             capture_output=True, text=True, timeout=10,
+            creationflags=_SUBPROCESS_FLAGS,
         )
         total_duration = float(probe.stdout.strip())
     except Exception:
@@ -620,6 +692,7 @@ def _whisper_chunked(
                  "-ss", str(c_start), "-to", str(c_end),
                  "-c", "copy", chunk_path],
                 capture_output=True, timeout=30,
+                creationflags=_SUBPROCESS_FLAGS,
             )
         except Exception as e:
             logger.warning(f"ffmpeg 切分第 {i} 段失败：{e}")
@@ -684,15 +757,23 @@ def _transcribe_via_whisper(url: str) -> List[Dict]:
             url,
         ]
 
-        # Try with cookies first, then without (Chrome DB lock on Windows)
+        # Try with cookies first, then fallback player clients without cookies (Chrome DB lock on Windows)
         cookie_args = _cookies_args()
         attempts = [base_cmd[:1] + cookie_args + base_cmd[1:]] if cookie_args else []
-        attempts.append(base_cmd)  # fallback without cookies
+        attempts.append(base_cmd[:1] + _YTDLP_FALLBACK_CLIENT_ARGS + base_cmd[1:])
 
         downloaded = False
         for cmd in attempts:
             try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                    creationflags=_SUBPROCESS_FLAGS,
+                )
                 # Check if audio file was created
                 found = False
                 for f in os.listdir(tmpdir):
@@ -782,6 +863,19 @@ async def fetch_youtube(url: str, sub_lang: str = "en") -> Dict[str, Any]:
         snippets, innertube_meta = _fetch_innertube_transcript(video_id, lang=sub_lang)
         description_text = innertube_meta.get("description", "")
 
+    # Step 2.5: yt-dlp metadata fallback when API & InnerTube both lack title/metadata
+    if not api_meta and not (innertube_meta and innertube_meta.get("title")):
+        ytdlp_meta = _fetch_ytdlp_metadata(url)
+        if ytdlp_meta:
+            innertube_meta = ytdlp_meta
+            description_text = ytdlp_meta.get("description", "")
+            if has_caption_hint is None and "has_caption" in ytdlp_meta:
+                has_caption_hint = ytdlp_meta["has_caption"]
+            logger.info(
+                f"[YouTube] yt-dlp metadata OK: {ytdlp_meta.get('title', '')[:60]} "
+                f"(caption={has_caption_hint})"
+            )
+
     # Step 3: Tier 1 — yt-dlp fallback (if InnerTube failed)
     if not snippets and has_caption_hint is not False:
         langs_to_try = [sub_lang, "zh-CN", "zh-Hans", "zh-Hant", "zh", "en", "en-US"]
@@ -832,8 +926,11 @@ async def fetch_youtube(url: str, sub_lang: str = "en") -> Dict[str, Any]:
             logger.info("[Tier 3] Using API description")
             transcript = no_transcript_hint + api_meta["description"]
         elif innertube_meta.get("description"):
-            logger.info("[Tier 3] Using InnerTube description")
+            logger.info("[Tier 3] Using InnerTube/yt-dlp description")
             transcript = no_transcript_hint + innertube_meta["description"]
+        elif innertube_meta:
+            logger.info("[Tier 3] Metadata OK, no description available")
+            transcript = "> **Note**: 本视频无可用字幕且无文字简介。"
         else:
             logger.info("[Tier 3] Falling back to Jina")
             from feedgrab.fetchers.jina import fetch_via_jina

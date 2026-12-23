@@ -155,6 +155,8 @@ def _render_article_body(article: dict) -> tuple[str, list[str], list[str]]:
                         tid = str(ent_data.get("tweetId") or "").strip()
                         if tid:
                             parts.append(f"https://x.com/i/status/{tid}")
+                    elif ent_type == "DIVIDER":
+                        parts.append("---")
                     elif ent_type == "LINK":
                         url = ent_data.get("url", "")
                         if url and text.strip():
@@ -196,6 +198,9 @@ def _apply_fxtwitter_inline(text: str, entity_ranges: list, entity_map: dict, bl
     for er in entity_ranges:
         ent_key = str(er.get("key", ""))
         ent = entity_map.get(ent_key, {})
+        ent_type = ent.get("type", "")
+        if ent_type in ("TWEMOJI", "MEDIA", "DIVIDER", "MARKDOWN"):
+            continue
         ent_data = ent.get("data", {})
         url = ent_data.get("url") or ent_data.get("href") or ent_data.get("value") or ""
         if url:
@@ -229,10 +234,18 @@ def _apply_fxtwitter_inline(text: str, entity_ranges: list, entity_map: dict, bl
             stype = style.get("style", "")
             off = adjusted_offset(orig_off)
             end = adjusted_offset(orig_off + length)
+            segment = text[off:end]
+            stripped = segment.strip()
+            if not stripped:
+                continue
+            lead_len = len(segment) - len(segment.lstrip())
+            trail_len = len(segment) - len(segment.rstrip())
+            lead = segment[:lead_len]
+            trail = segment[len(segment) - trail_len :] if trail_len else ""
             if stype == "Bold":
-                text = text[:off] + "**" + text[off:end] + "**" + text[end:]
+                text = text[:off] + lead + "**" + stripped + "**" + trail + text[end:]
             elif stype == "Italic":
-                text = text[:off] + "*" + text[off:end] + "*" + text[end:]
+                text = text[:off] + lead + "*" + stripped + "*" + trail + text[end:]
 
     return text
 
