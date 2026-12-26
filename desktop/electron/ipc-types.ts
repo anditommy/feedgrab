@@ -272,6 +272,12 @@ export type UpdateDownloadProgress = {
   totalBytes: number;
 };
 
+export type AutoStartStatus = {
+  enabled: boolean;
+  supported: boolean;
+  message?: string;
+};
+
 export type FeedgrabIpcApi = {
   ping: () => Promise<WorkerPing>;
   detectPlatform: (url: string) => Promise<SupportedPlatform>;
@@ -294,4 +300,6 @@ export type FeedgrabIpcApi = {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndInstallUpdate: (downloadUrl: string) => Promise<{ ok: boolean; error?: string; installerPath?: string }>;
   onUpdateProgress: (callback: (progress: UpdateDownloadProgress) => void) => () => void;
+  getAutoStart: () => Promise<AutoStartStatus>;
+  setAutoStart: (enabled: boolean) => Promise<AutoStartStatus>;
 };

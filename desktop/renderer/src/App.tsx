@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type Dispatch, type ReactElement, type ReactNode } from "react";
 
 import type {
+  AutoStartStatus,
   DoctorSnapshot,
   FeedgrabIpcApi,
   FeedgrabWorkerEvent,
@@ -252,6 +253,7 @@ export function App(): ReactElement {
   const [downloadPercent, setDownloadPercent] = useState(0);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [updateBubble, setUpdateBubble] = useState<{ message: string; tone: "success" | "error" } | undefined>();
+  const [autoStart, setAutoStart] = useState<AutoStartStatus>({ enabled: false, supported: false });
   const api = useMemo(() => resolveFeedgrabApi(), []);
 
   useEffect(() => {
@@ -295,6 +297,10 @@ export function App(): ReactElement {
     void api.settingsSchema().then((schema) => dispatch({ type: "settings/schema", payload: schema }));
     void api.doctor().then((doctor) => dispatch({ type: "doctor/load", payload: doctor }));
     void api.loginStatus().then(setLoginStatus);
+    void api
+      .getAutoStart()
+      .then(setAutoStart)
+      .catch(() => setAutoStart({ enabled: false, supported: false }));
 
     return api.onWorkerEvent((event) => handleWorkerEvent(event, dispatch));
   }, [api]);
@@ -362,6 +368,28 @@ export function App(): ReactElement {
   const failedJobs = state.jobs.filter((job) => job.status === "failed").length;
   const completedJobs = state.jobs.filter((job) => job.status === "completed").length;
   const showMetrics = state.selectedView === "fetch" || state.selectedView === "jobs" || state.selectedView === "output";
+
+  function updateAutoStart(enabled: boolean): void {
+    void api
+      .setAutoStart(enabled)
+      .then((status) => {
+        setAutoStart(status);
+        if (status.message) {
+          setToast({ message: status.message, tone: status.supported ? "warning" : "info" });
+        } else {
+          setToast({
+            message: status.enabled ? "已开启开机自动后台启动" : "已关闭开机自动后台启动",
+            tone: "success"
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        setToast({
+          message: error instanceof Error ? error.message : "更新开机自启设置失败",
+          tone: "error"
+        });
+      });
+  }
 
   function startFetch(): void {
     if (!fetchPlan.valid) {
@@ -778,6 +806,8 @@ export function App(): ReactElement {
             settingsSchema={state.settingsSchema}
             pendingSettings={state.pendingSettings}
             outputDirectory={state.outputDirectory}
+            autoStart={autoStart}
+            updateAutoStart={updateAutoStart}
             chooseDirectoryForSetting={chooseDirectoryForSetting}
             updateSetting={updateSetting}
             saveSettings={saveSettings}
@@ -1093,6 +1123,8 @@ function SettingsView(props: {
   settingsSchema?: SettingsSchema;
   pendingSettings: Record<string, SettingsFieldValue>;
   outputDirectory: string;
+  autoStart: AutoStartStatus;
+  updateAutoStart: (enabled: boolean) => void;
   chooseDirectoryForSetting: (name: string) => void;
   updateSetting: (name: string, value: SettingsFieldValue) => void;
   saveSettings: () => void;
@@ -1158,6 +1190,23 @@ function SettingsView(props: {
               </div>
             </section>
           ) : null}
+          <div className="setting-row schema-setting-row schema-field-boolean">
+            <div className="setting-label">
+              <label htmlFor="setting-DESKTOP_AUTO_START">开机后台自启</label>
+            </div>
+            <div className="setting-control">
+              <input
+                id="setting-DESKTOP_AUTO_START"
+                type="checkbox"
+                checked={props.autoStart.enabled}
+                disabled={!props.autoStart.supported}
+                onChange={(event) => props.updateAutoStart(event.currentTarget.checked)}
+              />
+              <small>
+                {props.autoStart.message || "系统重启登录后自动在后台启动 feedgrab 桌面版并驻留系统托盘。"}
+              </small>
+            </div>
+          </div>
         </div>
       ) : (
         <div className="platform-settings-list" role="tabpanel">
@@ -3077,6 +3126,8 @@ function createUnavailableApi(): FeedgrabIpcApi {
     fetchRemoteMarkdown: unavailable as FeedgrabIpcApi["fetchRemoteMarkdown"],
     checkForUpdates: unavailable as FeedgrabIpcApi["checkForUpdates"],
     downloadAndInstallUpdate: unavailable as FeedgrabIpcApi["downloadAndInstallUpdate"],
+    getAutoStart: unavailable as FeedgrabIpcApi["getAutoStart"],
+    setAutoStart: unavailable as FeedgrabIpcApi["setAutoStart"],
     onWorkerEvent: () => () => undefined,
     onUpdateProgress: () => () => undefined
   };
@@ -3278,6 +3329,16 @@ function createFallbackApi(): FeedgrabIpcApi {
     },
     onUpdateProgress() {
       return () => undefined;
+    },
+    getAutoStart() {
+      return Promise.resolve({
+        enabled: window.localStorage.getItem("feedgrab.mockAutoStart") === "true",
+        supported: true
+      });
+    },
+    setAutoStart(enabled) {
+      window.localStorage.setItem("feedgrab.mockAutoStart", String(enabled));
+      return Promise.resolve({ enabled, supported: true });
     }
   };
 }

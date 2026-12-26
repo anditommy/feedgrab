@@ -1593,6 +1593,28 @@ describe("App", () => {
     await waitFor(() => expect(api.repairDoctor).toHaveBeenCalledWith("import:playwright"));
     expect(await screen.findByTestId("toast")).toHaveTextContent("依赖已更新");
   });
+
+  it("toggles background auto-start in basic settings", async () => {
+    const setAutoStart = vi.fn().mockResolvedValue({ enabled: true, supported: true });
+    const api = createTestApi({
+      getAutoStart: vi.fn().mockResolvedValue({ enabled: false, supported: true }),
+      setAutoStart
+    });
+    window.feedgrab = api;
+
+    render(<App />);
+    fireEvent.click(screen.getByText("设置"));
+
+    const toggle = await screen.findByLabelText("开机后台自启");
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeEnabled();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(setAutoStart).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(await screen.findByTestId("toast")).toHaveTextContent("已开启开机自动后台启动");
+  });
 });
 
 function createTestApi(overrides: Partial<FeedgrabIpcApi> = {}): FeedgrabIpcApi {
@@ -1650,6 +1672,8 @@ function createTestApi(overrides: Partial<FeedgrabIpcApi> = {}): FeedgrabIpcApi 
     }),
     downloadAndInstallUpdate: vi.fn().mockResolvedValue({ ok: false, error: "test" }),
     onUpdateProgress: vi.fn(() => () => undefined),
+    getAutoStart: vi.fn().mockResolvedValue({ enabled: false, supported: true }),
+    setAutoStart: vi.fn().mockImplementation(async (enabled: boolean) => ({ enabled, supported: true })),
     onWorkerEvent: vi.fn(() => () => undefined),
     ...overrides
   };

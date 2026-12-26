@@ -55,6 +55,10 @@ const api: FeedgrabIpcApi = {
     ipcRenderer.on("feedgrab:updateProgress", listener);
     return () => ipcRenderer.removeListener("feedgrab:updateProgress", listener);
   },
+  getAutoStart: () =>
+    ipcRenderer.invoke("feedgrab:getAutoStart") as ReturnType<FeedgrabIpcApi["getAutoStart"]>,
+  setAutoStart: (enabled: boolean) =>
+    ipcRenderer.invoke("feedgrab:setAutoStart", enabled) as ReturnType<FeedgrabIpcApi["setAutoStart"]>,
   onWorkerEvent: (callback: (event: FeedgrabWorkerEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, workerEvent: FeedgrabWorkerEvent) => callback(workerEvent);
     ipcRenderer.on("feedgrab:workerEvent", listener);

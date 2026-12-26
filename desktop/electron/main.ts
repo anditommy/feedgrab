@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import type {
+  AutoStartStatus,
   ChromeCdpEnsureResult,
   DirectorySelectionOptions,
   FeedgrabWorkerEvent,
@@ -36,6 +37,7 @@ let isQuitting = false;
 const chromeCdpProbeTimeoutMs = 1000;
 const chromeCdpStartupPollMs = 500;
 const chromeCdpStartupAttempts = 20;
+const hiddenStartArg = "--hidden";
 const allowedRemoteMarkdownUrls = new Set([
   "https://edgeone.gh-proxy.com/https://raw.githubusercontent.com/iBigQiang/feedgrab/feedgrab-desktop/docs/sponsor.md",
   "https://edgeone.gh-proxy.com/https://raw.githubusercontent.com/iBigQiang/feedgrab/feedgrab-desktop/docs/group.md",
@@ -268,7 +270,83 @@ function handleMainWindowClose(event: Electron.Event, window: BrowserWindow): vo
   }
 }
 
-function createWindow(): void {
+function shouldStartHidden(argv: string[] = process.argv): boolean {
+  if (argv.includes(hiddenStartArg)) {
+    return true;
+  }
+  if (process.platform === "darwin") {
+    try {
+      return app.getLoginItemSettings().wasOpenedAsHidden;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function getAutoStartStatus(): AutoStartStatus {
+  if (process.platform !== "win32" && process.platform !== "darwin") {
+    return {
+      enabled: false,
+      supported: false,
+      message: "当前操作系统暂不支持内置开机自启设置。"
+    };
+  }
+  if (!app.isPackaged) {
+    return {
+      enabled: false,
+      supported: false,
+      message: "开发预览模式不写入系统启动项，请在打包后的桌面客户端中开启。"
+    };
+  }
+  try {
+    const settings =
+      process.platform === "win32"
+        ? app.getLoginItemSettings({ path: process.execPath, args: [hiddenStartArg] })
+        : app.getLoginItemSettings();
+    return {
+      enabled: Boolean(settings.openAtLogin),
+      supported: true
+    };
+  } catch (error) {
+    return {
+      enabled: false,
+      supported: false,
+      message: error instanceof Error ? error.message : "读取系统开机自启状态失败"
+    };
+  }
+}
+
+function setAutoStartEnabled(enabled: boolean): AutoStartStatus {
+  const current = getAutoStartStatus();
+  if (!current.supported) {
+    return current;
+  }
+  try {
+    if (process.platform === "win32") {
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        path: process.execPath,
+        args: [hiddenStartArg]
+      });
+    } else {
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        openAsHidden: true,
+        args: [hiddenStartArg]
+      });
+    }
+    return getAutoStartStatus();
+  } catch (error) {
+    return {
+      enabled: current.enabled,
+      supported: true,
+      message: error instanceof Error ? error.message : "更新系统开机自启设置失败"
+    };
+  }
+}
+
+function createWindow(startHidden = false): void {
   smokeLog("creating browser window");
   const preload = path.join(__dirname, "preload.cjs");
   const window = new BrowserWindow({
@@ -276,6 +354,7 @@ function createWindow(): void {
     height: 820,
     minWidth: 960,
     minHeight: 680,
+    show: !startHidden,
     title: "feedgrab 桌面版",
     icon: loadAppWindowIcon(),
     backgroundColor: "#f7f4ef",
@@ -286,6 +365,11 @@ function createWindow(): void {
       preload
     }
   });
+
+  if (startHidden) {
+    ensureTray(window);
+    smokeLog("started hidden in system tray");
+  }
 
   window.on("close", (event) => handleMainWindowClose(event, window));
   registerSmokeDiagnostics(window);
@@ -461,6 +545,13 @@ function registerIpc(): void {
     return error ? { ok: false, error } : { ok: true };
   });
   ipcMain.handle("feedgrab:fetchRemoteMarkdown", async (_event, url: string) => fetchRemoteMarkdown(url));
+  ipcMain.handle("feedgrab:getAutoStart", () => getAutoStartStatus());
+  ipcMain.handle("feedgrab:setAutoStart", (_event, enabled: boolean) => {
+    if (typeof enabled !== "boolean") {
+      throw new Error("无效开机自启参数");
+    }
+    return setAutoStartEnabled(enabled);
+  });
   ipcMain.handle("feedgrab:checkForUpdates", async () => checkForUpdates());
   ipcMain.handle("feedgrab:downloadAndInstallUpdate", async (event, downloadUrl: string) => {
     if (typeof downloadUrl !== "string" || !downloadUrl) {
@@ -832,29 +923,46 @@ function isPathInside(targetPath: string, rootPath: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-registerIpc();
-
-void app.whenReady().then(async () => {
-  smokeLog("app ready");
-  cleanupUpdateDownloads();
-  if (process.platform !== "darwin") {
-    Menu.setApplicationMenu(null);
-  }
-  await applyElectronProxySettings();
-  initializeWorker();
-  createWindow();
-
-  app.on("activate", () => {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, commandLine) => {
+    if (commandLine.includes(hiddenStartArg)) {
+      return;
+    }
     const windows = BrowserWindow.getAllWindows();
     if (windows.length === 0) {
-      createWindow();
+      createWindow(false);
     } else {
       showMainWindow(windows[0]);
     }
   });
-}).catch((error: unknown) => {
-  smokeLog(`app startup failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
-});
+
+  registerIpc();
+
+  void app.whenReady().then(async () => {
+    smokeLog("app ready");
+    cleanupUpdateDownloads();
+    if (process.platform !== "darwin") {
+      Menu.setApplicationMenu(null);
+    }
+    await applyElectronProxySettings();
+    initializeWorker();
+    createWindow(shouldStartHidden());
+
+    app.on("activate", () => {
+      const windows = BrowserWindow.getAllWindows();
+      if (windows.length === 0) {
+        createWindow(false);
+      } else {
+        showMainWindow(windows[0]);
+      }
+    });
+  }).catch((error: unknown) => {
+    smokeLog(`app startup failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+  });
+}
 
 app.on("before-quit", () => {
   isQuitting = true;

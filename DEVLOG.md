@@ -2,6 +2,29 @@
 
 开发日志 — 记录每次升级迭代的确定方案、实施细节和状态追踪，作为项目演进的记忆文件。
 
+## 2026-12-26 · 桌面端 · 支持开机自动后台启动与单实例托盘驻留
+
+### 背景
+
+`feedgrab-desktop` 此前已支持关闭窗口时最小化到系统托盘，但尚未提供系统重启后自动在后台启动的能力，也缺少单实例锁保护（后台驻留时再次点击桌面图标容易多开进程）。
+
+### 实施
+
+- `desktop/electron/main.ts`：
+  - 新增 `getAutoStartStatus()` / `setAutoStartEnabled()` 与 `feedgrab:getAutoStart` / `feedgrab:setAutoStart` IPC 通道，在打包版客户端中调用 `app.setLoginItemSettings` 注册 `--hidden` 启动参数（Windows 写入当前用户启动项，macOS 同步开启 `openAsHidden`；开发预览模式跳过写入）。
+  - `createWindow(shouldStartHidden())` 检测到 `--hidden`（或 macOS `wasOpenedAsHidden`）时以 `show: false` 静默启动并立即调用 `ensureTray(window)` 驻留系统托盘。
+  - 增加 `app.requestSingleInstanceLock()` 与 `second-instance` 监听，客户端已在后台运行时再次启动会直接唤起主窗口。
+- `desktop/electron/ipc-types.ts`、`desktop/electron/preload.cts`：新增 `AutoStartStatus` 类型及 `getAutoStart` / `setAutoStart` 预加载接口。
+- `desktop/renderer/src/App.tsx`：在「设置 → 基础设置」底部新增「开机后台自启」开关，切换即时生效并弹出 Toast 提示，同时补齐 fallback/unavailable API 实现。
+- `desktop/tests/electron-main.test.ts`、`desktop/tests/App.test.tsx`：补充主进程开机自启/单实例锁断言及设置页开关交互测试。
+
+### 验证结果
+
+- `npm run typecheck`：通过（Renderer + Electron）。
+- `npm run lint`：通过（`--max-warnings=0`）。
+- `npm test`：5 个测试文件、85 个测试全部通过。
+- `npm run build`：Vite 前端与 Electron 主进程构建成功。
+
 ## 2026-09-08 · 桌面端文档 · 补充客户端截图与英文版说明
 
 ### 背景

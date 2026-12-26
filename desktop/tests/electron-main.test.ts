@@ -47,6 +47,20 @@ describe("electron main window chrome", () => {
     expect(mainSource).toContain('app.on("before-quit"');
   });
 
+  it("supports background auto-start at login with single-instance protection", () => {
+    const mainSource = readFileSync(join(process.cwd(), "electron", "main.ts"), "utf8");
+
+    expect(mainSource).toContain('const hiddenStartArg = "--hidden"');
+    expect(mainSource).toContain("function shouldStartHidden");
+    expect(mainSource).toContain("show: !startHidden");
+    expect(mainSource).toContain("app.setLoginItemSettings");
+    expect(mainSource).toContain("app.getLoginItemSettings");
+    expect(mainSource).toContain('ipcMain.handle("feedgrab:getAutoStart"');
+    expect(mainSource).toContain('ipcMain.handle("feedgrab:setAutoStart"');
+    expect(mainSource).toContain("app.requestSingleInstanceLock()");
+    expect(mainSource).toContain('app.on("second-instance"');
+  });
+
   it("ensures Chrome CDP before platform login only when the global login CDP setting is enabled", () => {
     const mainSource = readFileSync(join(process.cwd(), "electron", "main.ts"), "utf8");
 
